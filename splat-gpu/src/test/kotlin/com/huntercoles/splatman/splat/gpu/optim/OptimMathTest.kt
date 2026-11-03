@@ -61,23 +61,25 @@ class OptimMathTest {
     }
 
     @Test
-    fun `the shader's fp32 adam stays within 1e-6 of Adam step over three steps`() {
+    fun `each of three fp32 shader adam steps is within 1e-6 of Adam step from the CPU's params`() {
+        // OptimParityTest's judging, replayed: the CPU's params go in before each step (ADR 0010 bounds one step), the
+        // moments stay the shader's own, so fp32 rounding cannot compound across steps (#139, #259).
         val n = 100_000
         val rnd = Random(42)
         val cpuParams = FloatArray(n) { rnd.nextFloat() * 2f - 1f }
-        val gpuParams = cpuParams.copyOf()
         val m = FloatArray(n)
         val v = FloatArray(n)
         val cpu = Adam(1)
-        var worst = 0.0
         for (step in 1..3) {
             val grads = FloatArray(n) { rnd.nextFloat() * 0.2f - 0.1f }
             val before = cpuParams.copyOf()
+            val gpuParams = cpuParams.copyOf()
             cpu.step(cpuParams, grads, n, LR)
             shaderAdam(gpuParams, grads, m, v, AdamUniforms.of(Adam.BETA1, Adam.BETA2, Adam.EPS, step, LR))
+            var worst = 0.0
             for (j in 0 until n) worst = max(worst, relative(gpuParams[j], cpuParams[j], before[j]))
+            assertTrue(worst <= 1e-6, "step $step: worst relative error $worst")
         }
-        assertTrue(worst <= 1e-6, "worst relative error $worst")
     }
 
     @Test
