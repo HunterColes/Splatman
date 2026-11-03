@@ -32,8 +32,11 @@ object SplatDimens {
     /** Max width of library, settings and sheets on wide screens. */
     val ContentMaxWidth: Dp = 840.dp
 
-    /** Adaptive grid minimum cell width in the library. */
-    val LibraryCellMin: Dp = 160.dp
+    /**
+     * Adaptive grid minimum cell width in the library: two columns at 360 dp (16 dp edges, a 12 dp gutter leave
+     * 2 x 158 dp; 160 gave one column, #275).
+     */
+    val LibraryCellMin: Dp = 156.dp
 
     // Shape (corner radius); full rounding is CircleShape
     val CornerXSmall: Dp = 4.dp
