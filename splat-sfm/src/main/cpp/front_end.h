@@ -73,7 +73,11 @@ public:
 
 // Matching constants (card #225).
 constexpr float kLoweRatio = 0.8f;
-constexpr double kRotationGateFraction = 0.05;  // of the working long side
+// A pair's gyro rotation verifies its essential matrix instead of predicting where matches land (#457): an orbit's
+// translation cancels its rotation, so a rotation-only prediction misses every true match by about f tan(angle).
+// The pair keeps its inliers when either rotation of the essential matrix is within this angle of the gyro's
+// (both, as a near-pure rotation or a planar scene leaves the choice ambiguous), else it drops them all.
+constexpr double kRotationAgreementDeg = 10.0;
 constexpr double kRansacThresholdPx = 1.0;      // at the working size
 constexpr double kRansacConfidence = 0.999;
 constexpr int kRansacMaxIters = 2000;

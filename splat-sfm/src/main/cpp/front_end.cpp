@@ -97,27 +97,27 @@ std::vector<cv::DMatch> mutualRatioMatches(const cv::Mat& di, const cv::Mat& dj)
     return out;
 }
 
-// Drops matches farther than the gate from where the rotation-only homography K_j R K_i^-1 sends them.
-std::vector<cv::DMatch> rotationGate(const std::vector<cv::DMatch>& matches, const std::vector<cv::KeyPoint>& ki,
-                                     const std::vector<cv::KeyPoint>& kj, const cv::Matx33d& h, double gatePx) {
-    std::vector<cv::DMatch> out;
-    out.reserve(matches.size());
-    const double gate2 = gatePx * gatePx;
-    for (const cv::DMatch& m : matches) {
-        const cv::Point2f& p = ki[m.queryIdx].pt;
-        const cv::Vec3d q = h * cv::Vec3d(p.x, p.y, 1.0);
-        if (!(q[2] > 0.0)) continue;  // behind camera j
-        const double dx = q[0] / q[2] - kj[m.trainIdx].pt.x;
-        const double dy = q[1] / q[2] - kj[m.trainIdx].pt.y;
-        if (dx * dx + dy * dy <= gate2) out.push_back(m);
-    }
-    return out;
+// Angle of a b^T, degrees.
+double angleBetweenDeg(const cv::Matx33d& a, const cv::Matx33d& b) {
+    const cv::Matx33d d = a * b.t();
+    const double c = std::clamp((d(0, 0) + d(1, 1) + d(2, 2) - 1.0) / 2.0, -1.0, 1.0);
+    return std::acos(c) * 180.0 / CV_PI;
+}
+
+// True when either rotation of essential matrix e (x_j^T E x_i = 0) is within kRotationAgreementDeg of gyro.
+bool rotationAgrees(const cv::Mat& e, const cv::Matx33d& gyro) {
+    cv::Mat r1, r2, t;
+    cv::decomposeEssentialMat(e, r1, r2, t);
+    const double best = std::min(angleBetweenDeg(cv::Matx33d(r1), gyro), angleBetweenDeg(cv::Matx33d(r2), gyro));
+    return best <= kRotationAgreementDeg;
 }
 
 // Essential-matrix RANSAC on normalized coordinates (each frame its own K), threshold 1 px at the working size.
+// e is the best essential matrix (3x3, CV_64F), empty when there is none.
 std::vector<cv::DMatch> essentialInliers(const std::vector<cv::DMatch>& matches, const std::vector<cv::KeyPoint>& ki,
                                          const std::vector<cv::KeyPoint>& kj, const cv::Matx33d& kmi,
-                                         const cv::Matx33d& kmj) {
+                                         const cv::Matx33d& kmj, cv::Mat& e) {
+    e = cv::Mat();
     std::vector<cv::DMatch> out;
     if (matches.size() < 5) return out;
     std::vector<cv::Point2d> pi, pj;
@@ -131,9 +131,13 @@ std::vector<cv::DMatch> essentialInliers(const std::vector<cv::DMatch>& matches,
     }
     const double focal = (kmi(0, 0) + kmi(1, 1) + kmj(0, 0) + kmj(1, 1)) / 4.0;
     cv::Mat mask;
-    cv::Mat e = cv::findEssentialMat(pi, pj, cv::Mat::eye(3, 3, CV_64F), cv::RANSAC, kRansacConfidence,
-                                     kRansacThresholdPx / focal, kRansacMaxIters, mask);
-    if (e.empty() || mask.empty() || mask.total() != matches.size()) return out;
+    e = cv::findEssentialMat(pi, pj, cv::Mat::eye(3, 3, CV_64F), cv::RANSAC, kRansacConfidence,
+                             kRansacThresholdPx / focal, kRansacMaxIters, mask);
+    if (e.rows > 3) e = e.rowRange(0, 3).clone();
+    if (e.empty() || mask.empty() || mask.total() != matches.size()) {
+        e = cv::Mat();
+        return out;
+    }
     const uchar* keep = mask.ptr<uchar>();
     for (size_t k = 0; k < matches.size(); ++k) {
         if (keep[k]) out.push_back(matches[k]);
@@ -179,14 +183,12 @@ FrontEndResult runFrontEnd(const std::vector<std::string>& paths, const std::vec
     result.paths = paths;
     result.intrinsics = intrinsics;
     result.frames.resize(paths.size());
-    std::vector<cv::Size> workingSize(paths.size());
 
     // Load and extract one frame at a time, so only one image is in memory.
     for (size_t k = 0; k < paths.size(); ++k) {
         FrameFeatures& f = result.frames[k];
         auto t = Clock::now();
         cv::Mat img = loadFrame(k, paths[k], intrinsics[k], params.longSide, f.scale);
-        workingSize[k] = img.size();
         result.stageMs[LOAD] += elapsedMs(t);
         t = Clock::now();
         extract(img, params, f.keypoints, f.descriptors);
@@ -200,15 +202,11 @@ FrontEndResult runFrontEnd(const std::vector<std::string>& paths, const std::vec
         const FrameFeatures& fj = result.frames[pair.j];
         const cv::Matx33d kmi = workingK(intrinsics[pair.i], fi.scale);
         const cv::Matx33d kmj = workingK(intrinsics[pair.j], fj.scale);
-        std::vector<cv::DMatch> matches = mutualRatioMatches(fi.descriptors, fj.descriptors);
-        if (pair.hasRotation) {
-            const cv::Matx33d h = kmj * rotationMatrix(pair.rotation) * kmi.inv();
-            const cv::Size& sj = workingSize[pair.j];
-            const double gatePx = kRotationGateFraction * std::max(sj.width, sj.height);
-            matches = rotationGate(matches, fi.keypoints, fj.keypoints, h, gatePx);
-        }
-        result.pairs.push_back({pair.i, pair.j, essentialInliers(matches, fi.keypoints, fj.keypoints, kmi, kmj),
-                                pair.hasRotation, pair.rotation});
+        const std::vector<cv::DMatch> matches = mutualRatioMatches(fi.descriptors, fj.descriptors);
+        cv::Mat e;
+        std::vector<cv::DMatch> inliers = essentialInliers(matches, fi.keypoints, fj.keypoints, kmi, kmj, e);
+        if (pair.hasRotation && (e.empty() || !rotationAgrees(e, rotationMatrix(pair.rotation)))) inliers.clear();
+        result.pairs.push_back({pair.i, pair.j, std::move(inliers), pair.hasRotation, pair.rotation});
     }
     result.stageMs[MATCHING] = elapsedMs(t);
 

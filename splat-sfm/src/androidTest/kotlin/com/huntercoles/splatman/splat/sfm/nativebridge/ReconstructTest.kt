@@ -13,6 +13,7 @@ import com.huntercoles.splatman.splat.math.Vec3
 import com.huntercoles.splatman.splat.model.CameraIntrinsics
 import com.huntercoles.splatman.splat.model.RgbImage
 import com.huntercoles.splatman.splat.model.SplatCloud
+import com.huntercoles.splatman.splat.sfm.FramePair
 import com.huntercoles.splatman.splat.sfm.ImuPriors
 import com.huntercoles.splatman.splat.sfm.SfmFrame
 import com.huntercoles.splatman.splat.sfm.SfmOptions
@@ -61,6 +62,25 @@ class ReconstructTest {
         assertTrue(line, mean < MAX_MEAN_REPROJ_PX)
         assertEquals(5, ms.size)
         assertTrue(line, ms.all { it >= 0 })
+    }
+
+    @Test
+    fun theGyroRotationsKeepAtLeast90PercentOfTheOrbitsInliers() {
+        // The same pairs with ImuPriors' gyro rotations (#457): a rotation-only gate dropped every one of them.
+        val pairs = ImuPriors.pairs(frames, scan.gyro, scan.rotationCcvImu, SfmOptions(useGyroPrior = true))
+        val (idx, rot) = pairArrays(pairs)
+        assertTrue("pairs ${idx.toList()} vs ${pairIdx.toList()}", idx.contentEquals(pairIdx))
+        assertTrue("a pair without a gyro rotation", rot.none { it.isNaN() })
+        val h = NativeSfm.frontEnd(paths, intrinsicsArray, idx, rot, NativeSfm.KIND_ORB, options.maxFeatures, options.longSidePx)
+        try {
+            val withGyro = NativeSfm.matchStats(h).sum()
+            val without = NativeSfm.matchStats(handle).sum()
+            val line = "inliers with gyro rotations $withGyro, without $without over ${pairs.size} pairs"
+            Log.i(TAG, line)
+            assertTrue(line, withGyro >= 0.9 * without)
+        } finally {
+            NativeSfm.release(h)
+        }
     }
 
     @Test
@@ -172,6 +192,9 @@ class ReconstructTest {
         private lateinit var paths: Array<String>
         private lateinit var intrinsicsArray: FloatArray
         private lateinit var model: SparseModel
+        private lateinit var frames: List<SfmFrame>
+        private lateinit var pairIdx: IntArray
+        private val options = SfmOptions(useGyroPrior = false)
         private var handle = 0L
 
         @BeforeClass
@@ -195,11 +218,17 @@ class ReconstructTest {
                     else -> H.toFloat()
                 }
             }
-            // No gyro rotations: the front end's rotation-only gate (#225) drops every pair of a 6-degree-a-frame orbit,
-            // whose translation cancels its rotation; init parallax then removes the two-view rotation instead.
-            val options = SfmOptions(useGyroPrior = false)
-            val frames = scan.frames.map { SfmFrame(it.index, it.timestampNs, paths[it.index], intrinsics) }
-            val pairs = ImuPriors.pairs(frames, scan.gyro, scan.rotationCcvImu, options)
+            // No gyro rotations: init then reads each pair's parallax through its two-view rotation;
+            // theGyroRotationsKeepAtLeast90PercentOfTheOrbitsInliers runs the same pairs with them.
+            frames = scan.frames.map { SfmFrame(it.index, it.timestampNs, paths[it.index], intrinsics) }
+            val (idx, rot) = pairArrays(ImuPriors.pairs(frames, scan.gyro, scan.rotationCcvImu, options))
+            pairIdx = idx
+            handle = NativeSfm.frontEnd(paths, intrinsicsArray, idx, rot, NativeSfm.KIND_ORB, options.maxFeatures, options.longSidePx)
+            model = NativeSfm.reconstruct(handle)
+        }
+
+        /** Pair indices (i, j, ...) and their `R_Cj_Ci` (w, x, y, z, ...; NaN without one) for NativeSfm.frontEnd. */
+        private fun pairArrays(pairs: List<FramePair>): Pair<IntArray, FloatArray> {
             val idx = IntArray(2 * pairs.size)
             val rot = FloatArray(4 * pairs.size)
             pairs.forEachIndexed { p, pair ->
@@ -211,8 +240,7 @@ class ReconstructTest {
                 rot[4 * p + 2] = q?.y ?: Float.NaN
                 rot[4 * p + 3] = q?.z ?: Float.NaN
             }
-            handle = NativeSfm.frontEnd(paths, intrinsicsArray, idx, rot, NativeSfm.KIND_ORB, options.maxFeatures, options.longSidePx)
-            model = NativeSfm.reconstruct(handle)
+            return idx to rot
         }
 
         @AfterClass
