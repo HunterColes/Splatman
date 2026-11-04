@@ -47,7 +47,7 @@ class NativeSfmTest {
 
     @Test
     fun aWrongGyroRotationDropsTheMatches() {
-        // A 20 degree tilt about x: about 21 degrees from the essential matrix's 8 degree roll, past the 10 degree check.
+        // A 20 degree tilt about x: with any translation it explains about half the inliers, short of the 70 % consensus.
         val tilt = Math.toRadians(20.0) / 2
         val inliers = run(NativeSfm.KIND_ORB, floatArrayOf(cos(tilt).toFloat(), sin(tilt).toFloat(), 0f, 0f))
         assertTrue("inliers with a wrong rotation ${inliers[0]}", inliers[0] < 10)
@@ -63,10 +63,10 @@ class NativeSfmTest {
 
     @Test
     fun aGyroRotation4DegreesOffKeepsTheMatches() {
-        // Gyro drift and a misaligned camera-IMU extrinsic stay inside the agreement angle.
+        // Gyro drift and a misaligned camera-IMU extrinsic: the 8 px epipolar band still holds nearly every inlier.
         val free = run(NativeSfm.KIND_ORB, noRotation)[0]
         val near = run(NativeSfm.KIND_ORB, tiltThenRoll(4.0))[0]
-        assertEquals("inliers 4 degrees off", free, near)
+        assertTrue("inliers 4 degrees off $near, without a rotation $free", near >= 0.9 * free && near <= free)
     }
 
     @Test

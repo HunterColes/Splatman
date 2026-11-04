@@ -97,27 +97,71 @@ std::vector<cv::DMatch> mutualRatioMatches(const cv::Mat& di, const cv::Mat& dj)
     return out;
 }
 
-// Angle of a b^T, degrees.
-double angleBetweenDeg(const cv::Matx33d& a, const cv::Matx33d& b) {
-    const cv::Matx33d d = a * b.t();
-    const double c = std::clamp((d(0, 0) + d(1, 1) + d(2, 2) - 1.0) / 2.0, -1.0, 1.0);
-    return std::acos(c) * 180.0 / CV_PI;
+// Epipolar distance (normalized units) of b from the line t x (r a); 0 when the line is undefined (r a parallel to t).
+double epipolarDistance(const cv::Vec3d& t, const cv::Vec3d& ra, const cv::Vec3d& b) {
+    const cv::Vec3d l = t.cross(ra);
+    const double n = std::hypot(l[0], l[1]);
+    return n < 1e-12 ? 0.0 : std::abs(l.dot(b)) / n;
 }
 
-// True when either rotation of essential matrix e (x_j^T E x_i = 0) is within kRotationAgreementDeg of gyro.
-bool rotationAgrees(const cv::Mat& e, const cv::Matx33d& gyro) {
-    cv::Mat r1, r2, t;
-    cv::decomposeEssentialMat(e, r1, r2, t);
-    const double best = std::min(angleBetweenDeg(cv::Matx33d(r1), gyro), angleBetweenDeg(cv::Matx33d(r2), gyro));
-    return best <= kRotationAgreementDeg;
+// The inliers that rotation r explains with the best translation (2-point RANSAC, r fixed), when they are at least
+// kRotationConsensus of them; else none. thresholdN is the epipolar distance in normalized units.
+std::vector<cv::DMatch> rotationConsistent(const std::vector<cv::DMatch>& inliers, const std::vector<cv::KeyPoint>& ki,
+                                           const std::vector<cv::KeyPoint>& kj, const cv::Matx33d& kmi,
+                                           const cv::Matx33d& kmj, const cv::Matx33d& r, double thresholdN) {
+    const size_t n = inliers.size();
+    if (n < 2) return {};
+    std::vector<cv::Vec3d> ra(n), b(n), plane(n);
+    for (size_t k = 0; k < n; ++k) {
+        const cv::Point2f& p = ki[inliers[k].queryIdx].pt;
+        const cv::Point2f& q = kj[inliers[k].trainIdx].pt;
+        ra[k] = r * cv::Vec3d((p.x - kmi(0, 2)) / kmi(0, 0), (p.y - kmi(1, 2)) / kmi(1, 1), 1.0);
+        b[k] = cv::Vec3d((q.x - kmj(0, 2)) / kmj(0, 0), (q.y - kmj(1, 2)) / kmj(1, 1), 1.0);
+        plane[k] = ra[k].cross(b[k]);  // t lies in this plane: t . (r a x b) = 0
+    }
+    cv::RNG rng(0x457);
+    std::vector<char> best, keep(n);
+    size_t bestCount = 0;
+    for (int it = 0; it < kRotationRansacIters; ++it) {
+        const int u = rng.uniform(0, static_cast<int>(n));
+        const int v = rng.uniform(0, static_cast<int>(n));
+        if (u == v) continue;
+        cv::Vec3d t = plane[u].cross(plane[v]);
+        const double tn = cv::norm(t);
+        if (tn < 1e-12) continue;
+        t /= tn;
+        size_t count = 0;
+        for (size_t k = 0; k < n; ++k) {
+            keep[k] = epipolarDistance(t, ra[k], b[k]) <= thresholdN;
+            count += keep[k];
+        }
+        if (count > bestCount) {
+            bestCount = count;
+            best = keep;
+        }
+    }
+    // Near-pure rotation: every sample's plane is ~0 and r alone sends each a onto its b.
+    if (bestCount == 0) {
+        best.assign(n, 0);
+        for (size_t k = 0; k < n; ++k) {
+            const cv::Vec3d d = ra[k] / ra[k][2] - b[k];
+            best[k] = std::hypot(d[0], d[1]) <= thresholdN;
+            bestCount += best[k];
+        }
+    }
+    std::vector<cv::DMatch> out;
+    if (static_cast<double>(bestCount) < kRotationConsensus * static_cast<double>(n)) return out;
+    out.reserve(bestCount);
+    for (size_t k = 0; k < n; ++k) {
+        if (best[k]) out.push_back(inliers[k]);
+    }
+    return out;
 }
 
 // Essential-matrix RANSAC on normalized coordinates (each frame its own K), threshold 1 px at the working size.
-// e is the best essential matrix (3x3, CV_64F), empty when there is none.
 std::vector<cv::DMatch> essentialInliers(const std::vector<cv::DMatch>& matches, const std::vector<cv::KeyPoint>& ki,
                                          const std::vector<cv::KeyPoint>& kj, const cv::Matx33d& kmi,
-                                         const cv::Matx33d& kmj, cv::Mat& e) {
-    e = cv::Mat();
+                                         const cv::Matx33d& kmj) {
     std::vector<cv::DMatch> out;
     if (matches.size() < 5) return out;
     std::vector<cv::Point2d> pi, pj;
@@ -131,13 +175,9 @@ std::vector<cv::DMatch> essentialInliers(const std::vector<cv::DMatch>& matches,
     }
     const double focal = (kmi(0, 0) + kmi(1, 1) + kmj(0, 0) + kmj(1, 1)) / 4.0;
     cv::Mat mask;
-    e = cv::findEssentialMat(pi, pj, cv::Mat::eye(3, 3, CV_64F), cv::RANSAC, kRansacConfidence,
-                             kRansacThresholdPx / focal, kRansacMaxIters, mask);
-    if (e.rows > 3) e = e.rowRange(0, 3).clone();
-    if (e.empty() || mask.empty() || mask.total() != matches.size()) {
-        e = cv::Mat();
-        return out;
-    }
+    cv::Mat e = cv::findEssentialMat(pi, pj, cv::Mat::eye(3, 3, CV_64F), cv::RANSAC, kRansacConfidence,
+                                     kRansacThresholdPx / focal, kRansacMaxIters, mask);
+    if (e.empty() || mask.empty() || mask.total() != matches.size()) return out;
     const uchar* keep = mask.ptr<uchar>();
     for (size_t k = 0; k < matches.size(); ++k) {
         if (keep[k]) out.push_back(matches[k]);
@@ -183,12 +223,14 @@ FrontEndResult runFrontEnd(const std::vector<std::string>& paths, const std::vec
     result.paths = paths;
     result.intrinsics = intrinsics;
     result.frames.resize(paths.size());
+    std::vector<cv::Size> workingSize(paths.size());
 
     // Load and extract one frame at a time, so only one image is in memory.
     for (size_t k = 0; k < paths.size(); ++k) {
         FrameFeatures& f = result.frames[k];
         auto t = Clock::now();
         cv::Mat img = loadFrame(k, paths[k], intrinsics[k], params.longSide, f.scale);
+        workingSize[k] = img.size();
         result.stageMs[LOAD] += elapsedMs(t);
         t = Clock::now();
         extract(img, params, f.keypoints, f.descriptors);
@@ -203,9 +245,14 @@ FrontEndResult runFrontEnd(const std::vector<std::string>& paths, const std::vec
         const cv::Matx33d kmi = workingK(intrinsics[pair.i], fi.scale);
         const cv::Matx33d kmj = workingK(intrinsics[pair.j], fj.scale);
         const std::vector<cv::DMatch> matches = mutualRatioMatches(fi.descriptors, fj.descriptors);
-        cv::Mat e;
-        std::vector<cv::DMatch> inliers = essentialInliers(matches, fi.keypoints, fj.keypoints, kmi, kmj, e);
-        if (pair.hasRotation && (e.empty() || !rotationAgrees(e, rotationMatrix(pair.rotation)))) inliers.clear();
+        std::vector<cv::DMatch> inliers = essentialInliers(matches, fi.keypoints, fj.keypoints, kmi, kmj);
+        if (pair.hasRotation) {
+            const cv::Size& sj = workingSize[pair.j];
+            const double focal = (kmi(0, 0) + kmi(1, 1) + kmj(0, 0) + kmj(1, 1)) / 4.0;
+            const double thresholdN = kRotationEpipolarFraction * std::max(sj.width, sj.height) / focal;
+            inliers = rotationConsistent(inliers, fi.keypoints, fj.keypoints, kmi, kmj, rotationMatrix(pair.rotation),
+                                         thresholdN);
+        }
         result.pairs.push_back({pair.i, pair.j, std::move(inliers), pair.hasRotation, pair.rotation});
     }
     result.stageMs[MATCHING] = elapsedMs(t);
