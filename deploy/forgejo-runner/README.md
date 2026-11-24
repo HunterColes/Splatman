@@ -32,13 +32,13 @@ docker image ls splatman-runner:13.2.1
 
 ## 2. Get a registration token
 
-Either in the forge's web UI: `<forge-url>/hunter/Splatman/settings/actions/runners` -> **Create new runner** ->
+Either in the forge's web UI: `<forge-url>/FTL/Splatman/settings/actions/runners` -> **Create new runner** ->
 copy the registration token.
 
 Or on the forge's own host, with the forge's container name in place of `<forgejo-container>`:
 
 ```bash
-docker exec -u git <forgejo-container> forgejo forgejo-cli actions generate-runner-token --scope hunter/Splatman
+docker exec -u git <forgejo-container> forgejo forgejo-cli actions generate-runner-token --scope FTL/Splatman
 ```
 
 The token registers a runner for the Splatman repository only. Do not save it in a file in this repo.
@@ -70,7 +70,7 @@ docker compose up -d
 docker compose logs --tail 20 runner      # expect "declared successfully", then "single task poller launched"
 ```
 
-The runner then shows as idle under `<forge-url>/hunter/Splatman/settings/actions/runners` with the label
+The runner then shows as idle under `<forge-url>/FTL/Splatman/settings/actions/runners` with the label
 `splatman`.
 
 ## Jobs and trust

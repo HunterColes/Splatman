@@ -36,7 +36,7 @@ fi
 SHIM
 chmod +x "$T/bin/curl"
 git -C "$T/repo" init -q
-git -C "$T/repo" remote add forge https://forge.example/hunter/Splatman.git
+git -C "$T/repo" remote add forge https://forge.example/FTL/Splatman.git
 git -C "$T/repo" config company.forge https://forge.example
 
 fails=0
@@ -65,7 +65,7 @@ check "no duplicate when it is last" $'Goal: x\n\n'"$CO" $'Goal: x\n\n'"$CO"
 check "empty body" "" "$CO"
 check "blank body" $'\n  \n' "$CO"
 # Hardening: a line naming the forge is still dropped; other co-author lines (another case, another person) stay.
-check "forge line dropped" $'Goal: x\nSee https://forge.example/hunter/Splatman/pulls/7\nReviewer: pass' \
+check "forge line dropped" $'Goal: x\nSee https://forge.example/FTL/Splatman/pulls/7\nReviewer: pass' \
   $'Goal: x\nReviewer: pass\n\n'"$CO"
 check "body only a forge line" "https://forge.example/x" "$CO"
 check "other trailers kept" \

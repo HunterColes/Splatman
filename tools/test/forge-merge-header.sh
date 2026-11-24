@@ -32,7 +32,7 @@ while (($#)); do
   shift
 done
 [[ $m == GET ]] || cat >/dev/null
-p="${url#https://forge.example/api/v1/repos/hunter/Splatman}"
+p="${url#https://forge.example/api/v1/repos/FTL/Splatman}"
 echo "$m $p $hdr" >>"$CALLS"
 pr='{"number":7,"title":"t","body":"b","state":"open","merged":false,"head":{"ref":"card/x","sha":"'"$SHA"'"},"base":{"ref":"master"}}'
 case "$m $p" in
@@ -59,7 +59,7 @@ esac
 EOF
 chmod +x "$T/bin/curl" "$T/bin/git"
 "$REAL_GIT" -C "$T/repo" init -q
-"$REAL_GIT" -C "$T/repo" remote add forge https://forge.example/hunter/Splatman.git
+"$REAL_GIT" -C "$T/repo" remote add forge https://forge.example/FTL/Splatman.git
 "$REAL_GIT" -C "$T/repo" config company.forge https://forge.example
 echo "a review" >"$T/review.md"
 
