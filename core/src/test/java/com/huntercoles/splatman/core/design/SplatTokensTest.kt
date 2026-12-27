@@ -152,7 +152,7 @@ class SplatTokensTest {
         assertEquals(112.dp, SplatDimens.CoverageRing)
         assertEquals(8.dp, SplatDimens.CoverageRingStroke)
         assertEquals(840.dp, SplatDimens.ContentMaxWidth)
-        assertEquals(160.dp, SplatDimens.LibraryCellMin)
+        assertEquals(156.dp, SplatDimens.LibraryCellMin)
         assertEquals(28.dp, SplatDimens.CornerLarge)
     }
 

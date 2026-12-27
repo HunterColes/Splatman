@@ -9,7 +9,7 @@ The start destination. Follows the system theme. Copy keys: `lib_*`.
 │ Splatman      [⌕] [⇪] [⋮]    │  TopAppBar (large on first screen, collapses on scroll)
 ├──────────────────────────────┤  ⌕ = Search, ⇪ = Open a file (FileOpen), ⋮ = New folder, Settings, About
 │ ┌───────────┐ ┌───────────┐  │
-│ │ thumbnail │ │ thumbnail │  │  LazyVerticalGrid, adaptive min 160 dp, 12 dp gutters,
+│ │ thumbnail │ │ thumbnail │  │  LazyVerticalGrid, adaptive min 156 dp, 12 dp gutters,
 │ │   4:5     │ │ ▓▓ 42%    │  │  16 dp edge margin; thumbnail 4:5, CornerMedium
 │ ├───────────┤ ├───────────┤  │
 │ │Desk plant │ │Scan 1 Nov │  │  titleMedium, 2 lines max, ellipsis

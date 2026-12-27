@@ -93,7 +93,7 @@ user's font size:
 | `CoverageRing` (new) | 112 | ring diameter on phones (136 at 600 dp and up) |
 | `CoverageRingStroke` (new) | 8 | ring segment thickness |
 | `ContentMaxWidth` (new) | 840 | max width of library, settings, sheets on wide screens |
-| `LibraryCellMin` (new) | 160 | adaptive grid min cell width |
+| `LibraryCellMin` (new) | 156 | adaptive grid min cell width (two columns at 360 dp: 16 + 2 x 158 + 12 + 16) |
 
 ## Shape
 
