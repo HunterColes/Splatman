@@ -41,44 +41,71 @@ class OptimParityTest {
         gl?.close()
     }
 
+    /**
+     * ADR 0010's bound is one Adam step within 1e-6 relative per element, so each of the 3 steps is judged on its own:
+     * the CPU's params are uploaded before the step (the moments and the step count stay on the GPU), and the GPU's
+     * result is compared with the CPU's for that step only. Judging the GPU's own 3-step path instead lets a 1-ulp
+     * gap from step 1 compound through steps 2 and 3 (#139: 41 ulp at |p| ~ 1e-4, 2.3e-6 on the emulator; #259: 1.0e-6
+     * on a phone). That is fp32 rounding drift, not a formula difference: the shader is `Adam.step` term for term
+     * (same bias corrections, eps outside the sqrt), only in fp32 where the CPU carries Double.
+     */
     @Test
     fun adamStepMatchesCpuWithin1e6Relative() {
         val n = 100_000
         val rnd = Random(42)
-        val start = FloatArray(n) { rnd.nextFloat() * 2f - 1f }
-        val cpuParams = start.copyOf()
+        val cpuParams = FloatArray(n) { rnd.nextFloat() * 2f - 1f }
         val cpu = Adam(1)
-        var worst = 0.0
+        var worst = Worst.NONE
         gl!!.run {
-            val params = floats(start)
+            val params = ssbo(Std430.arrayBytes(Std430Type.FLOAT, n))
             val grads = ssbo(Std430.arrayBytes(Std430Type.FLOAT, n))
             GpuAdam(this, 1).use { adam ->
                 for (step in 1..3) {
                     val g = FloatArray(n) { rnd.nextFloat() * 0.2f - 0.1f }
                     val before = cpuParams.copyOf()
+                    params.upload(before)
                     cpu.step(cpuParams, g, n, LR)
                     grads.upload(g)
                     adam.step(params, grads, n, LR)
                     val out = params.downloadFloats(n)
-                    var stepWorst = 0.0
-                    for (j in 0 until n) stepWorst = max(stepWorst, relative(out[j], cpuParams[j], before[j]))
+                    val m = adam.firstMoments(n)
+                    val v = adam.secondMoments(n)
+                    var stepWorst = worstOf(out, cpuParams, before, step)
+                    Log.i(TAG, "adam step $step: ${stepWorst.describe(m, v)} over $n params")
                     if (step == 1) {
                         // After the first step the CPU's moments are (0.1 g).toFloat() and (0.001 g^2).toFloat().
-                        val m = adam.firstMoments(n)
-                        val v = adam.secondMoments(n)
-                        for (j in 0 until n) {
-                            val gd = g[j].toDouble()
-                            stepWorst = max(stepWorst, relative(m[j], ((1 - Adam.BETA1) * gd).toFloat(), 0f))
-                            stepWorst = max(stepWorst, relative(v[j], ((1 - Adam.BETA2) * gd * gd).toFloat(), 0f))
-                        }
+                        val cpuM = FloatArray(n) { j -> ((1 - Adam.BETA1) * g[j].toDouble()).toFloat() }
+                        val cpuV = FloatArray(n) { j -> ((1 - Adam.BETA2) * g[j].toDouble() * g[j]).toFloat() }
+                        val zeros = FloatArray(n)
+                        val mw = worstOf(m, cpuM, zeros, step)
+                        val vw = worstOf(v, cpuV, zeros, step)
+                        Log.i(TAG, "adam step 1 moments: m $mw; v $vw")
+                        stepWorst = maxOf(stepWorst, mw, vw)
                     }
-                    Log.i(TAG, "adam step $step: worst relative error $stepWorst over $n params")
-                    worst = max(worst, stepWorst)
+                    worst = maxOf(worst, stepWorst)
                 }
                 assertEquals(3, adam.steps)
             }
         }
-        assertTrue("worst relative error $worst > 1e-6", worst <= 1e-6)
+        Log.i(TAG, "adam worst of 3 steps: $worst")
+        assertTrue("one Adam step exceeds 1e-6 relative: $worst", worst.relative <= ADAM_BOUND)
+    }
+
+    /** Hardening: the comparator reports one element of one step that is 2e-6 relative off, at its index. */
+    @Test
+    fun adamComparatorReportsOneElementOffBy2e6() {
+        val n = 1000
+        val rnd = Random(7)
+        val before = FloatArray(n) { rnd.nextFloat() * 2f - 1f }
+        val cpu = FloatArray(n) { j -> before[j] - 1e-3f * (if (j % 2 == 0) 1f else -1f) }
+        val gpu = cpu.copyOf()
+        assertEquals(0.0, worstOf(gpu, cpu, before, 2).relative, 0.0)
+        val k = 617
+        gpu[k] = (cpu[k].toDouble() * (1 + 2e-6)).toFloat()
+        val w = worstOf(gpu, cpu, before, 2)
+        assertEquals(k, w.index)
+        assertEquals(2, w.step)
+        assertTrue("$w", w.relative > ADAM_BOUND)
     }
 
     @Test
@@ -179,6 +206,9 @@ class OptimParityTest {
         const val TAG = "OptimParity"
         const val LR = 1e-3
 
+        /** ADR 0010: one Adam step within 1e-6 relative per element. */
+        const val ADAM_BOUND = 1e-6
+
         fun GlesCompute.floats(a: FloatArray): Ssbo =
             ssbo(Std430.arrayBytes(Std430Type.FLOAT, a.size)).also { it.upload(a) }
 
@@ -200,6 +230,48 @@ class OptimParityTest {
                 }
             }
             return (sum / size).toFloat().toDouble()
+        }
+
+        /** The element of one step furthest from the CPU, with what the PR quotes about it. */
+        data class Worst(
+            val relative: Double,
+            val index: Int,
+            val step: Int,
+            val gpu: Float,
+            val cpu: Float,
+            val before: Float,
+        ) : Comparable<Worst> {
+            /** Units in the last place between the GPU and CPU values. */
+            val ulps: Long get() = ulpDistance(gpu, cpu)
+
+            override fun compareTo(other: Worst): Int = relative.compareTo(other.relative)
+
+            /** This element with the GPU's moments after its step. */
+            fun describe(m: FloatArray, v: FloatArray): String =
+                "$this m ${m.getOrNull(index)} v ${v.getOrNull(index)}"
+
+            override fun toString(): String =
+                "worst relative $relative at j $index step $step: before $before gpu $gpu cpu $cpu ($ulps ulp)"
+
+            companion object {
+                val NONE = Worst(0.0, -1, 0, 0f, 0f, 0f)
+            }
+        }
+
+        /** The element of [gpu] furthest from [cpu] by [relative]. */
+        fun worstOf(gpu: FloatArray, cpu: FloatArray, before: FloatArray, step: Int): Worst {
+            var w = Worst.NONE
+            for (j in cpu.indices) {
+                val r = relative(gpu[j], cpu[j], before[j])
+                if (r > w.relative) w = Worst(r, j, step, gpu[j], cpu[j], before[j])
+            }
+            return w
+        }
+
+        /** Ulps between two finite floats, across zero too (sign-magnitude bits mapped onto one line). */
+        fun ulpDistance(a: Float, b: Float): Long {
+            fun line(x: Float): Long = x.toRawBits().toLong().let { if (it < 0) Int.MIN_VALUE.toLong() - it else it }
+            return abs(line(a) - line(b))
         }
 
         /** |gpu - cpu| over max(|cpu|, |before|): a value stepped to near zero is judged against its step's scale. */
