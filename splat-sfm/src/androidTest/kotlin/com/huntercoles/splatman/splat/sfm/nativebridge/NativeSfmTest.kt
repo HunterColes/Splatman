@@ -46,11 +46,27 @@ class NativeSfmTest {
     }
 
     @Test
-    fun aWrongGyroRotationDropsTheMatchesBeforeRansac() {
-        // A 20 degree tilt about x: K R K^-1 sends every point about f tan(20) = 180 px off, far past the 32 px gate.
+    fun aWrongGyroRotationDropsTheMatches() {
+        // A 20 degree tilt about x: with any translation it explains about half the inliers, short of the 70 % consensus.
         val tilt = Math.toRadians(20.0) / 2
         val inliers = run(NativeSfm.KIND_ORB, floatArrayOf(cos(tilt).toFloat(), sin(tilt).toFloat(), 0f, 0f))
         assertTrue("inliers with a wrong rotation ${inliers[0]}", inliers[0] < 10)
+    }
+
+    @Test
+    fun aGyroRotation30DegreesOffAdmitsNoMoreThanNoRotation() {
+        val free = run(NativeSfm.KIND_ORB, noRotation)[0]
+        val off = run(NativeSfm.KIND_ORB, tiltThenRoll(30.0))[0]
+        assertTrue("inliers 30 degrees off $off, without a rotation $free", off <= free)
+        assertTrue("inliers 30 degrees off $off", off < 10)
+    }
+
+    @Test
+    fun aGyroRotation4DegreesOffKeepsTheMatches() {
+        // Gyro drift and a misaligned camera-IMU extrinsic: the 8 px epipolar band still holds nearly every inlier.
+        val free = run(NativeSfm.KIND_ORB, noRotation)[0]
+        val near = run(NativeSfm.KIND_ORB, tiltThenRoll(4.0))[0]
+        assertTrue("inliers 4 degrees off $near, without a rotation $free", near >= 0.9 * free && near <= free)
     }
 
     @Test
@@ -172,6 +188,16 @@ class NativeSfmTest {
         private fun rollQuat(deg: Double): FloatArray {
             val half = Math.toRadians(deg) / 2
             return floatArrayOf(cos(half).toFloat(), 0f, 0f, sin(half).toFloat())
+        }
+
+        /** [rollQuat] of [ANGLE_DEG] followed by a tilt of [deg] about x: the true rotation, [deg] off. */
+        private fun tiltThenRoll(deg: Double): FloatArray {
+            val r = rollQuat(ANGLE_DEG)
+            val h = Math.toRadians(deg) / 2
+            val tw = cos(h).toFloat()
+            val tx = sin(h).toFloat()
+            // (tw, tx, 0, 0) * (rw, 0, 0, rz)
+            return floatArrayOf(tw * r[0], tx * r[0], -tx * r[3], tw * r[3])
         }
 
         @BeforeClass

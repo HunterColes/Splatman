@@ -73,7 +73,14 @@ public:
 
 // Matching constants (card #225).
 constexpr float kLoweRatio = 0.8f;
-constexpr double kRotationGateFraction = 0.05;  // of the working long side
+// A pair's gyro rotation R verifies its essential-matrix inliers instead of predicting where matches land (#457): an
+// orbit's translation cancels its rotation, so a rotation-only prediction misses every true match by about f tan(angle).
+// A 2-point RANSAC finds the translation t that best explains the inliers with R fixed (x_j^T [t]x R x_i = 0); the pair
+// keeps the inliers within kRotationEpipolarFraction of the working long side of their epipolar line when they are at
+// least kRotationConsensus of them, else it drops them all (a wrong rotation explains only a band of them).
+constexpr double kRotationEpipolarFraction = 0.0125;  // 8 px at 640: about 4 degrees of gyro error still passes
+constexpr double kRotationConsensus = 0.7;
+constexpr int kRotationRansacIters = 200;
 constexpr double kRansacThresholdPx = 1.0;      // at the working size
 constexpr double kRansacConfidence = 0.999;
 constexpr int kRansacMaxIters = 2000;
